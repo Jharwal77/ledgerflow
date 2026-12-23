@@ -1,0 +1,63 @@
+name: LedgerFlow CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  concurrency-tests:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root_password
+          MYSQL_DATABASE: ledgerflow
+          MYSQL_USER: ledger_user
+          MYSQL_PASSWORD: ledger_pass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uledger_user -pledger_pass"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run MySQL migrations
+        run: mysql -h 127.0.0.1 -u ledger_user -pledger_pass ledgerflow < db/migrations/001_init.sql
+
+      - name: Install API and Test dependencies
+        run: |
+          npm --prefix api ci || npm --prefix api install
+          npm --prefix tests ci || npm --prefix tests install
+
+      - name: Run Jest Concurrency & Idempotency Tests
+        env:
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: 3306
+          MYSQL_USER: ledger_user
+          MYSQL_PASSWORD: ledger_pass
+          MYSQL_DATABASE: ledgerflow
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+        run: npm --prefix tests test

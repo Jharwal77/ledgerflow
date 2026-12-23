@@ -1,0 +1,122 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: ledgerflow-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root_password
+      MYSQL_DATABASE: ledgerflow
+      MYSQL_USER: ledger_user
+      MYSQL_PASSWORD: ledger_pass
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./db/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uledger_user", "-pledger_pass"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: ledgerflow-redis
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./api
+    container_name: ledgerflow-api
+    environment:
+      PORT: 3000
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: ledger_user
+      MYSQL_PASSWORD: ledger_pass
+      MYSQL_DATABASE: ledgerflow
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      RATE_LIMIT_CAPACITY: 100
+      RATE_LIMIT_REFILL_PER_SEC: 25
+      WEBHOOK_RECEIVER_URL: http://webhook-receiver:4001
+    ports:
+      - "3000:3000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./worker
+    container_name: ledgerflow-worker
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: ledger_user
+      MYSQL_PASSWORD: ledger_pass
+      MYSQL_DATABASE: ledgerflow
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      WEBHOOK_TARGET_URL: http://webhook-receiver:4001/webhook
+      WEBHOOK_SECRET: super_secret_hmac_key_change_in_prod
+      OUTBOX_POLL_INTERVAL_MS: 1000
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  webhook-receiver:
+    build:
+      context: ./worker
+    container_name: ledgerflow-webhook-receiver
+    command: ["node", "src/mockReceiver.js"]
+    environment:
+      RECEIVER_PORT: 4001
+      WEBHOOK_SECRET: super_secret_hmac_key_change_in_prod
+    ports:
+      - "4001:4001"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: ledgerflow-prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: ledgerflow-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: ledgerflow-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:3000
+      VITE_RECEIVER_URL: http://localhost:4001
+    depends_on:
+      - api
+
+volumes:
+  mysql_data:
