@@ -6,11 +6,18 @@ const { register, metricsMiddleware } = require('./metrics/prometheus');
 const accountsRouter = require('./routes/accounts');
 const transfersRouter = require('./routes/transfers');
 const dlqRouter = require('./routes/dlq');
+const { mockWebhookRouter } = require('./embeddedWorker');
 
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    }
+  })
+);
 app.use(metricsMiddleware);
 
 app.get('/health', async (_req, res) => {
@@ -32,6 +39,10 @@ app.get('/metrics', async (_req, res) => {
 app.use('/api/v1/accounts', accountsRouter);
 app.use('/api/v1/transfers', transfersRouter);
 app.use('/api/v1/queue', dlqRouter);
+
+if (process.env.RUN_EMBEDDED_WORKER === 'true') {
+  app.use('/mock-webhook', mockWebhookRouter);
+}
 
 app.use((err, _req, res, _next) => {
   console.error('[api] unhandled error:', err);
