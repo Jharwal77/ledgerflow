@@ -1,14 +1,20 @@
 # LedgerFlow — Idempotent Payment Ledger & Distributed Job-Queue Engine
 
-[[https://github.com/Jharwal77/ledgerflow/actions/workflows/ci.yml/badge.svg]](https://github.com/Jharwal77/ledgerflow/actions/workflows/ci.yml)
+[[https://github.com/Jharwal77/ledgerflow/actions/workflows/ci.yml/badge.svg]](https://github.com/Jharwal77/ledgerflow/actions)
 
-Production-grade double-entry payment ledger and asynchronous webhook delivery engine built with **Node.js, Express (JavaScript), MySQL 8, Redis, BullMQ, Prometheus, Grafana, k6, Jest, and Docker**.
+**Live Demo:** [https://ledgerflow-gamma.vercel.app/](https://ledgerflow-gamma.vercel.app/) · **API Health:** [https://ledgerflow-api-o5fs.onrender.com/health](https://ledgerflow-api-o5fs.onrender.com/health)
+
+> *Note: Backend runs on Render's free tier — the first request after inactivity may take ~45s to wake up.*
+
+Production-grade double-entry payment ledger and asynchronous webhook delivery engine built with **Node.js, Express (JavaScript), MySQL 8 / TiDB Cloud, Redis, BullMQ, Prometheus, Grafana, k6, Jest, React (Vite), and Docker**.
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    C["Client / k6"] --> RL["Express API + Redis Token Bucket"]
+    C["Client / React UI / k6"] --> RL["Express API + Redis Token Bucket"]
     RL --> IDEM["Idempotency Guard (Redis + MySQL)"]
     IDEM -->|"Cached"| C
     IDEM -->|"New Key"| TX["MySQL ACID Transaction (FOR UPDATE + Ledger + Outbox)"]
@@ -20,6 +26,11 @@ flowchart LR
     RL --> M["Prometheus /metrics + Grafana"]
 ```
 
+- **Local (`docker compose`):** Runs separate containers for API, Worker, Mock Webhook Receiver, MySQL 8, Redis, React/Vite UI, Prometheus, and Grafana.
+- **Cloud (`RUN_EMBEDDED_WORKER=true`):** Runs API, Outbox Publisher, BullMQ Worker, and Mock Webhook Receiver in one free **Render** Node service backed by **TiDB Cloud Serverless (MySQL)** and **Redis Cloud**, with the React/Vite UI on **Vercel**.
+
+---
+
 ## Key Engineering Decisions
 
 1. **Zero Double-Charges (Idempotency Guard):** Every `POST /api/v1/transfers` requires an `Idempotency-Key`. A SHA-256 payload hash rejects accidental key reuse with different amounts (`422`), concurrent mid-flight duplicates return `409 Conflict`, and completed responses are replayed from Redis/MySQL with `X-Idempotent-Replayed: true`.
@@ -28,6 +39,8 @@ flowchart LR
 4. **Integer Minor Units:** Balances are stored as `BIGINT` (`balance_paise`) with `CHECK (balance_paise >= 0)` to eliminate floating-point precision drift.
 5. **Signed Webhooks + Exponential Backoff + DLQ:** BullMQ workers sign outbound payloads with `HMAC-SHA256` (`X-LedgerFlow-Signature`), retry failures with exponential backoff, and expose a Dead-Letter Queue (DLQ) replay API.
 6. **Atomic Token-Bucket Rate Limiting:** Enforced via a Redis Lua script returning `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers.
+
+---
 
 ## Quick Start (Docker Compose)
 
@@ -42,6 +55,21 @@ Services launched:
 - **Prometheus:** `http://localhost:9090`
 - **Grafana:** `http://localhost:3001` (`admin` / `admin`)
 
+---
+
+## Cloud Deployment (Free Tier)
+
+| Layer | Service | Configuration |
+| :--- | :--- | :--- |
+| **Frontend** | Vercel | `Root Directory: frontend`, Framework: `Vite`, env: `VITE_API_URL`, `VITE_RECEIVER_URL` |
+| **API + Embedded Worker** | Render (Node, Singapore) | `Root Directory: api`, `RUN_EMBEDDED_WORKER=true`, `MYSQL_SSL=true`, `MYSQL_POOL_LIMIT=10`, `OUTBOX_POLL_INTERVAL_MS=2500`, `WEBHOOK_SECRET` |
+| **Database** | TiDB Cloud Starter (MySQL, TLS) | `MYSQL_HOST`, `MYSQL_PORT=4000`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE=ledgerflow` |
+| **Queue & Rate Limiter** | Redis Cloud Free (30 MB) | `REDIS_URL` |
+
+Schema setup: run `db/migrations/001_init.sql` in TiDB Cloud's SQL Editor to create all 5 tables and seed `acc_alice` (`₹50,000.00`) and `acc_bob` (`₹25,000.00`).
+
+---
+
 ## Try an Idempotent Transfer
 
 ```bash
@@ -52,6 +80,8 @@ curl -X POST http://localhost:3000/api/v1/transfers \
 ```
 
 Re-run the exact same command: you will receive the identical `transaction_id` with `X-Idempotent-Replayed: true` and zero additional balance deduction.
+
+---
 
 ## Running Concurrency Tests & Load Benchmarks
 
@@ -70,6 +100,8 @@ docker run --rm --network ledgerflow_default \
   grafana/k6 run /scripts/transfer_storm.js
 ```
 
+---
+
 ## Local Benchmark & Verification Results
 
 ### k6 Load & Retry Storm Benchmarks
@@ -85,3 +117,4 @@ docker run --rm --network ledgerflow_default \
 - `20 parallel identical requests with the same Idempotency-Key debit exactly once` (`342ms`)
 - `Reusing an Idempotency-Key with a different payload returns 422` (`9ms`)
 - `Simultaneous opposite transfers (A->B and B->A) complete with zero deadlocks and conserve money` (`1009ms`)
+- **GitHub Actions CI (`LedgerFlow CI`):** `concurrency-tests` passing against MySQL 8.0 + Redis service containers (`44s`)
